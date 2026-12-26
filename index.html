@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<!--
+  KELLY'S RECIPE SHELF
+  Changelog
+  v1.1  Fixed: pasted recipes with bullets, an overview or a tips section now sort into the right boxes.
+  v1.0  Changed: now lives at its own web address and saves to Supabase, like the Shopping List.
+        Added: pictures, pasted recipes, offline reading, cookbook page, plain text and backup files.
+        Fixed: "1-1/2 cups" now scales as one and a half.
+        Taken out for now: importing from a website link.
+  v0.1 to v0.3  Test versions inside Claude.
+-->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kelly's Recipe Shelf</title>
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="apple-touch-icon.png"><link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#3f8a67">
+<style>
+/* ---- Colors. Change them here and the whole app follows. ---- */
+:root{
+  --page:#dcebe1; --card:#fdfefd; --ink:#1f3047; --soft:#52647a;
+  --red:#b02a2a; --onred:#ffffff; --rule:#b9d0e6; --check:rgba(63,138,103,.32);
+  --tag:#f6dc85; --ontag:#3b3005; --field:#ffffff;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    color-scheme:dark;
+    --page:#16251f; --card:#20332b; --ink:#eaf3ee; --soft:#abc0b5;
+    --red:#f0908a; --onred:#33100e; --rule:#42604f; --check:rgba(120,200,160,.2);
+    --tag:#d9b84f; --ontag:#2a2204; --field:#182821;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:17px/1.5 system-ui,sans-serif}
+h1,h2,h3{font-family:Rockwell,"American Typewriter","Roboto Slab",serif;line-height:1.2;margin:0}
+/* The gingham cloth across the top */
+.cloth{padding:22px 16px;background-color:var(--card);background-image:
+  repeating-linear-gradient(0deg,var(--check) 0 14px,transparent 14px 28px),
+  repeating-linear-gradient(90deg,var(--check) 0 14px,transparent 14px 28px)}
+.cloth h1{display:inline-block;background:var(--card);padding:8px 14px;font-size:1.5rem;border-bottom:3px solid var(--red)}
+main{max-width:760px;margin:0 auto;padding:16px 16px 60px}
+button{font:inherit;font-weight:600;min-height:44px;padding:8px 16px;border-radius:4px;border:2px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer}
+button.main{background:var(--red);border-color:var(--red);color:var(--onred)}
+button:disabled{opacity:.55}
+button.tag{min-height:40px;padding:4px 12px;border:2px solid transparent;background:var(--tag);color:var(--ontag)}
+button.tag[aria-pressed=true]{border-color:var(--ink);text-decoration:underline}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0;align-items:center}
+label{display:block;font-weight:600;margin:16px 0 4px}
+.hint{color:var(--soft);font-size:.92rem;margin:4px 0}
+input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--soft);border-radius:4px;padding:10px}
+textarea{min-height:150px;resize:vertical}
+/* Recipe cards look like index cards: red line on top, blue rules below */
+.card{display:block;width:100%;text-align:left;background:var(--card);border:0;border-radius:3px;padding:12px 16px;margin:12px 0;font-weight:400;overflow-wrap:anywhere}
+.card h2{font-size:1.15rem;padding-bottom:8px;border-bottom:2px solid var(--red)}
+.card .line{display:block;border-bottom:1px solid var(--rule);padding:5px 0;color:var(--soft);min-height:34px}
+.sheet{background:var(--card);border-radius:3px;padding:18px 16px;overflow-wrap:anywhere}
+.sheet h2{font-size:1.5rem;padding-bottom:10px;border-bottom:2px solid var(--red)}
+.sheet h3{font-size:1.1rem;margin:24px 0 6px}
+.sheet ul{list-style:none;margin:0;padding:0}
+.sheet ul li{border-bottom:1px solid var(--rule);padding:7px 0}
+.sheet ul li.head{font-weight:700;padding-top:16px}
+.sheet ol{padding-left:26px;margin:0}
+.sheet ol li{margin:10px 0}
+.scale{display:flex;align-items:center;gap:12px;margin:14px 0}
+.scale output{min-width:6.5em;text-align:center;font-weight:700}
+.pre{white-space:pre-wrap}
+a{color:var(--red)}
+#msg{position:sticky;top:0;z-index:2;background:var(--ink);color:var(--page);padding:12px 16px}
+#msg:empty{display:none}
+.card .inside{display:flex;gap:12px;padding-top:6px}.card .grow{flex:1;min-width:0}
+.card img{width:92px;height:76px;object-fit:cover;border-radius:3px}
+img.big{display:block;max-width:100%;max-height:340px;margin:14px 0;border-radius:3px}
+</style>
+</head><body>
+<header class="cloth"><h1>Kelly's Recipe Shelf</h1></header>
+<div id="msg" role="status"></div>
+<main id="app">Opening your recipes…</main>
+<script src="supabase.js"></script>
+<script>
+/* ---- Settings: the same Supabase project as the Shopping List ---- */
+const VERSION = '1.1';
+const SUPABASE_URL = 'https://odaktmqmudvtmlosfxnb.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_Rxz7DCUmvU0hfebaihNrhQ_E6l0fiFc';
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+/* ---- What the app keeps track of while it is open ---- */
+let recipes = [];        // every saved recipe
+let drafts = {};         // unfinished recipes on this device
+let draft = null;        // the recipe being typed or edited
+let current = null;      // the recipe being looked at
+let by = 1;              // how much to multiply by (2 = double)
+let picked = [];         // tags chosen on the main list
+let search = '';
+let screen = '';         // which screen is showing
+let status = '';         // the line at the top of the shelf
+let deleteArmed = false;
+let msgTimer, draftTimer, pushed = false, started = false;
+
+const $ = id => document.getElementById(id);
+const app = $('app');
+// Makes text safe to show, so symbols like < can't break the page
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const lines = s => String(s || '').split('\n').map(x => x.trim()).filter(Boolean);
+
+function say(text, stay) {
+  clearTimeout(msgTimer);
+  $('msg').textContent = text;
+  if (!stay) msgTimer = setTimeout(() => $('msg').textContent = '', 5000);
+}
+
+/* ---- This device's own copy: lets you read recipes offline and keeps drafts ---- */
+let dbOpen;
+function openDb() {
+  return dbOpen ||= new Promise((ok, no) => {
+    const q = indexedDB.open('recipe-shelf', 1);
+    q.onupgradeneeded = () => q.result.createObjectStore('kv');
+    q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error);
+  });
+}
+async function local(key, value) {          // one name reads, name + value writes
+  const db = await openDb();
+  return new Promise((ok, no) => {
+    const t = db.transaction('kv', value === undefined ? 'readonly' : 'readwrite');
+    const q = value === undefined ? t.objectStore('kv').get(key) : t.objectStore('kv').put(value, key);
+    t.oncomplete = () => ok(q.result); t.onerror = t.onabort = () => no(t.error);
+  });
+}
+const keepLocal = () => local('recipes', recipes).catch(() => {});
+
+/* ---- Supabase: loading, saving and deleting ---- */
+const limit = p => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('no answer from the server')), 20000))]);
+async function ask(query) {
+  const { data, error } = await limit(query);
+  if (error) {
+    if (error.code === 'PGRST205' || error.code === '42P01') throw new Error('the recipes table is missing. Run the setup text in Supabase first');
+    throw new Error(error.message || 'unknown problem');
+  }
+  return data;
+}
+// Checks what changed on the server and downloads only that
+async function sync() {
+  try {
+    const seen = [];
+    for (let from = 0; ; from += 1000) {
+      const part = await ask(sb.from('recipes').select('id,updated_at').order('id').range(from, from + 999));
+      seen.push(...part);
+      if (part.length < 1000) break;
+    }
+    const have = new Map(recipes.map(r => [r.id, r]));
+    const need = seen.filter(s => have.get(s.id)?.updated_at !== s.updated_at).map(s => s.id);
+    for (let i = 0; i < need.length; i += 20)
+      for (const r of await ask(sb.from('recipes').select('*').in('id', need.slice(i, i + 20)))) have.set(r.id, tidy(r));
+    recipes = seen.map(s => have.get(s.id)).filter(Boolean);
+    keepLocal();
+    status = 'Synced. Version ' + VERSION;
+  } catch (e) {
+    status = `Not synced: ${e.message}. Showing the recipes kept on this device. Version ${VERSION}`;
+  }
+}
+async function put(list) {                  // saves one recipe or many
+  for (let i = 0; i < list.length; i += 10) {
+    const rows = list.slice(i, i + 10).map(r => ({ id: r.id, title: r.title, makes: r.makes, ingredients: r.ingredients, steps: r.steps,
+      tags: r.tags, notes: r.notes, source: r.source, picture: r.picture, updated_at: new Date().toISOString() }));
+    const back = (await ask(sb.from('recipes').upsert(rows).select())).map(tidy);
+    if (back.length !== rows.length) throw new Error('the server did not confirm it');
+    const ids = new Set(back.map(r => r.id));
+    recipes = [...recipes.filter(r => !ids.has(r.id)), ...back];
+  }
+  keepLocal();
+}
+
+/* ---- Drafts: keeps what you're typing, even if the app closes ---- */
+function storeDrafts() {
+  local('drafts', drafts).catch(() => say("Your unfinished recipe isn't being kept. Tap Copy This Recipe before you leave.", true));
+}
+function formValues() {
+  return tidy({ id: draft.id, title: $('f-title').value.trim(), makes: $('f-makes').value.trim(), ingredients: $('f-ingredients').value,
+    steps: $('f-steps').value, tags: [$('f-tags').value], notes: $('f-notes').value.trim(), source: $('f-source').value.trim(), picture: draft.picture });
+}
+function keepDraft() {
+  clearTimeout(draftTimer); draftTimer = null;
+  if (!draft || !$('f-title')) return;
+  drafts[draft.id] = formValues(); storeDrafts();
+}
+function dropDraft(id) { clearTimeout(draftTimer); draftTimer = null; delete drafts[id]; storeDrafts(); }
+
+/* ---- Scaling: reads the amount at the start of a line and multiplies it ---- */
+const FR = {'½':1/2,'⅓':1/3,'⅔':2/3,'¼':1/4,'¾':3/4,'⅛':1/8,'⅜':3/8,'⅝':5/8,'⅞':7/8,'⅕':1/5,'⅖':2/5,'⅗':3/5,'⅘':4/5,'⅙':1/6,'⅚':5/6};
+// "1-1/2" on old recipe cards means one and a half, not 1 to 1/2
+const NUM = '(?:\\d+(?:\\s+|-)\\d+\\s*[/⁄]\\s*\\d+|\\d+\\s*[/⁄]\\s*\\d+|\\d+\\s*[' + Object.keys(FR).join('') + ']|\\d*\\.\\d+|\\d+|[' + Object.keys(FR).join('') + '])';
+const AMOUNT = new RegExp('^(' + NUM + ')(?:(\\s*(?:-|–|to)\\s*)(' + NUM + '))?');
+
+function toNumber(s) {
+  let total = 0;
+  s = s.replace(/[½⅓⅔¼¾⅛⅜⅝⅞⅕⅖⅗⅘⅙⅚]/g, c => { total += FR[c]; return ' '; });
+  s = s.replace(/(\d+)\s*[/⁄]\s*(\d+)/, (m, a, b) => { total += b > 0 ? a / b : 0; return ' '; });
+  return total + (parseFloat(s) || 0);
+}
+function showNumber(n, metric) {
+  if (metric) return String(n >= 10 ? Math.round(n) : +n.toFixed(1));
+  const whole = Math.floor(n + 0.02), rest = n - whole;
+  if (Math.abs(rest) < 0.03) return String(whole);
+  let best = null, gap = 0.035;
+  for (const [sym, v] of Object.entries(FR)) if (Math.abs(rest - v) < gap) { gap = Math.abs(rest - v); best = sym; }
+  return best ? (whole || '') + best : String(+n.toFixed(2));
+}
+// "Makes" can have its number anywhere, like "about 3 dozen cookies"
+// Pan sizes like "9-inch" or "9x13" are left alone
+const NOTSIZE = '(?<![\\dx×/.])' + NUM + '(?![\\d/.]|\\s*(?:-|–)?\\s*(?:inch|in\\b|"|”|x|×))';
+const makesNumber = r => { const m = r.makes.match(new RegExp(NOTSIZE)); return m ? toNumber(m[0]) : 0; };
+const scaleMakes = (r, by) => by === 1 ? r.makes : makesNumber(r)
+  ? r.makes.replace(new RegExp(NOTSIZE, 'g'), n => showNumber(toNumber(n) * by))
+  : r.makes + ' (× ' + showNumber(by) + ')';
+function scaleLine(line, by) {
+  if (Math.abs(by - 1) < 0.0001) return line;
+  const m = line.match(AMOUNT);
+  if (!m) return line;
+  const rest = line.slice(m[0].length);
+  const metric = /^\s*(g|kg|ml|l|grams?|milliliters?|liters?)\b/i.test(rest);
+  let out = showNumber(toNumber(m[1]) * by, metric);
+  if (m[3]) out += m[2] + showNumber(toNumber(m[3]) * by, metric);
+  return out + rest;
+}
+
+
+
+/* ---- Screens ---- */
+function go(name, html) {
+  screen = name; app.innerHTML = html; window.scrollTo(0, 0);
+  // Makes the phone's Back button return to the shelf instead of closing the app
+  if (name !== 'list' && name !== 'signin' && !pushed) { history.pushState({}, ''); pushed = true; }
+}
+function showSignIn() {
+  go('signin', `<h2>Sign In</h2><p>Use the same email and password as your Shopping List.</p>
+    <label for="s-email">Email</label><input id="s-email" type="email" autocomplete="username">
+    <label for="s-pass">Password</label><input id="s-pass" type="password" autocomplete="current-password">
+    <div class="row"><button class="main" data-do="signin">Sign In</button></div>`);
+}
+function showList() {
+  current = null; draft = null; deleteArmed = false;
+  const tags = [...new Set(recipes.flatMap(r => r.tags))].sort((a, b) => a.localeCompare(b));
+  picked = picked.filter(t => tags.includes(t));
+  go('list', `<p class="hint" id="status">${esc(status)}</p>
+    <div class="row"><button class="main" data-do="new">Type A Recipe</button><button data-do="paste">Paste A Recipe</button></div>
+    ${recipes.length ? '<input id="search" type="search" aria-label="Search recipes" placeholder="Search names, ingredients or notes">' : ''}
+    <div class="row">${tags.map(t => `<button class="tag" data-do="tag" data-v="${esc(t)}" aria-pressed="${picked.includes(t)}">${esc(t)}</button>`).join('')}</div>
+    ${Object.values(drafts).map(d => `<div class="row"><button data-do="resume" data-v="${d.id}">Finish: ${esc(d.title || 'Unnamed Recipe')}</button></div>`).join('')}
+    <div id="cards"></div>
+    <div class="row"><button data-do="backup">Backup And Export</button></div>`);
+  if ($('search')) $('search').value = search;
+  showCards();
+}
+function showCards() {
+  const q = search.toLowerCase();
+  const found = recipes.filter(r => picked.every(t => r.tags.includes(t)) &&
+      (r.title + ' ' + r.ingredients + ' ' + r.notes).toLowerCase().includes(q))
+    .sort((a, b) => a.title.localeCompare(b.title));
+  $('cards').innerHTML = found.map(r => `<button class="card" data-do="open" data-v="${r.id}"><h2>${esc(r.title)}</h2><span class="inside">
+      ${r.picture ? `<img src="${r.picture}" alt="">` : ''}<span class="grow"><span class="line">${r.makes ? 'Makes ' + esc(r.makes) : ''}</span><span class="line">${esc(r.tags.join(', '))}</span></span></span></button>`).join('') ||
+    (recipes.length ? '<p>No recipes match. Clear the search or tap a tag again to turn it off.</p>'
+                    : '<p>Your shelf is empty. Type in a favorite, paste one, or restore a backup file.</p>');
+}
+function showRecipe() {
+  const r = current, n = makesNumber(r);
+  const safeLink = /^https?:\/\//i.test(r.source);
+  go('recipe', `<div class="row"><button data-do="list">Back To Shelf</button><button data-do="edit">Edit</button></div>
+    <article class="sheet"><h2>${esc(r.title)}</h2>
+    ${r.picture ? `<img class="big" src="${r.picture}" alt="${esc(r.title)}">` : ''}
+    <div class="scale">${n ? '<button data-do="less" aria-label="Make less">−</button>' : ''}<output>${r.makes ? 'Makes ' + esc(scaleMakes(r, by)) : 'Amount: ' + showNumber(by) + '×'}</output>${n ? '<button data-do="more" aria-label="Make more">+</button>' : ''}</div>
+    <div class="row"><button data-do="times" data-v="0.5">Half</button><button data-do="times" data-v="1">Original</button><button data-do="times" data-v="2">Double</button></div>
+    <h3>Ingredients</h3><ul>${lines(r.ingredients).map(l => l.endsWith(':') ? `<li class="head">${esc(l)}</li>` : `<li>${esc(scaleLine(l, by))}</li>`).join('')}</ul>
+    <h3>Steps</h3>${by !== 1 ? '<p class="hint">Any amounts written in the steps are still for the original size.</p>' : ''}
+    ${stepsHtml(r)}
+    ${r.notes ? `<h3>Notes</h3><p class="pre">${esc(r.notes)}</p>` : ''}
+    ${r.tags.length ? `<p class="hint">Tags: ${esc(r.tags.join(', '))}</p>` : ''}
+    ${safeLink ? `<p><a href="${esc(r.source)}" target="_blank" rel="noopener">Original Recipe</a></p>` : ''}
+    </article><div class="row"><button data-do="delete">Delete Recipe</button></div>`);
+}
+// Numbers the steps, starting over after each heading like "Frosting:"
+function stepsHtml(r) {
+  let html = '', openList = false;
+  for (const l of lines(r.steps)) {
+    if (l.endsWith(':')) { html += (openList ? '</ol>' : '') + `<p><strong>${esc(l)}</strong></p>`; openList = false; }
+    else { html += (openList ? '' : '<ol>') + `<li>${esc(l)}</li>`; openList = true; }
+  }
+  return html + (openList ? '</ol>' : '');
+}
+function showPicture() {
+  $('f-pic').innerHTML = draft.picture ? `<img class="big" src="${draft.picture}" alt="Recipe picture"><div class="row"><button data-do="nopic">Remove Picture</button></div>` : '';
+}
+function showEdit(checkFirst) {
+  const d = draft;
+  go('edit', `<h2>${isSaved(d.id) ? 'Edit Recipe' : 'New Recipe'}</h2>
+    <p class="hint">What you type is kept on this device as you go, so you can leave and finish later.</p>
+    ${checkFirst ? '<p><strong>Check that everything landed in the right box before you save.</strong></p>' : ''}
+    <label for="f-title">Name</label><input id="f-title" value="${esc(d.title)}">
+    <label for="f-makes">Makes</label><p class="hint">Anything you like: 3 dozen cookies, 4 servings, one 9-inch pie. You can leave it blank.</p><input id="f-makes" value="${esc(d.makes)}">
+    <label for="f-file">Picture</label><div id="f-pic"></div><input id="f-file" type="file" accept="image/*">
+    <label for="f-ingredients">Ingredients</label><p class="hint">One per line, amount first, like "1 1/2 cups flour". End a line with a colon to make it a heading, like "Frosting:".</p><textarea id="f-ingredients">${esc(d.ingredients)}</textarea>
+    <label for="f-steps">Steps</label><p class="hint">One per line. They number themselves. Headings work here too.</p><textarea id="f-steps">${esc(d.steps)}</textarea>
+    <label for="f-tags">Tags</label><p class="hint">Separate with commas, like: dinner, chicken, christmas</p><input id="f-tags" value="${esc(d.tags.join(', '))}">
+    <label for="f-notes">Notes</label><textarea id="f-notes" placeholder="Who liked it, which holiday you made it for">${esc(d.notes)}</textarea>
+    <label for="f-source">Website Link</label><input id="f-source" type="url" value="${esc(d.source)}">
+    <div class="row"><button class="main" data-do="save">Save Recipe</button><button data-do="copyrecipe">Copy This Recipe</button><button data-do="later">Finish Later</button><button data-do="toss">${isSaved(d.id) ? 'Undo My Changes' : 'Throw Away'}</button></div>`);
+  showPicture();
+}
+function showPaste() {
+  go('paste', `<h2>Paste A Recipe</h2><p>Copy the whole recipe from a website or message and paste it here. It gets sorted into the right boxes for you to check.</p>
+    <label for="p-text">Recipe Text</label><textarea id="p-text"></textarea>
+    <div class="row"><button class="main" data-do="dopaste">Sort Recipe</button><button data-do="list">Cancel</button></div>`);
+}
+function showBackup() {
+  go('backup', `<h2>Backup And Export</h2><p>${recipes.length} ${recipes.length === 1 ? 'recipe' : 'recipes'} on your shelf.</p>
+    <h3>To Read Or Print</h3><p class="hint">These open on any computer without this app. The cookbook page has your pictures in it.</p>
+    <div class="row"><button class="main" data-do="savebook">Save Cookbook Page</button><button data-do="savetext">Save Plain Text</button></div>
+    <h3>To Restore Later</h3><p class="hint">Holds everything, pictures included, for this app or a future one.</p>
+    <div class="row"><button data-do="savebackup">Save Backup File</button></div>
+    <label for="b-file">Restore From A Backup File</label><p class="hint">Adds the recipes to your shelf. A recipe already here is replaced by the backup's copy.</p><input id="b-file" type="file" accept=".json,application/json,text/plain">
+    <div class="row"><button data-do="list">Back To Shelf</button><button data-do="signout">Sign Out</button></div>`);
+}
+
+/* ---- Pasted text: looks for the usual headings and sorts the lines ---- */
+function sortText(text) {
+  const r = blank(); let where = 'top';
+  const box = { ingredients: [], steps: [], notes: [], top: [] };
+  for (let l of lines(text)) {
+    l = l.replace(/^[-•*▢☐□]\s*/, '');
+    const plain = l.replace(/[:*#]/g, '').trim();
+    if (/^ingredients?$/i.test(plain)) { where = 'ingredients'; continue; }
+    if (/^(directions?|instructions?|steps?|method|preparation)$/i.test(plain)) { where = 'steps'; continue; }
+    if (/^(overview|details)$/i.test(plain)) continue;
+    if (/^(notes?|tips?|recipe notes|(notes|tips) (&|and) (tips|notes|variations|tricks))$/i.test(plain)) { where = 'notes'; continue; }
+    const m = l.match(/^(?:makes|yields?|servings?|serves)\b\s*:?\s*(.+)$/i);
+    if (m && !r.makes && where !== 'steps') { r.makes = /^serv/i.test(l) && /^\d+$/.test(m[1]) ? m[1] + ' servings' : m[1]; continue; }
+    if (where === 'steps') l = l.replace(/^(?:step\s*)?\d+[.):]\s*/i, '');
+    if (l) box[where].push(l);
+  }
+  r.title = (box.top.shift() || '').replace(/\s+recipe$/i, '');
+  r.ingredients = box.ingredients.join('\n'); r.steps = box.steps.join('\n');
+  // Anything that didn't fit goes in Notes, so nothing is lost
+  r.notes = [...box.top, ...box.notes].join('\n');
+  return r;
+}
+
+/* ---- Pictures: shrinks a photo so it loads fast ---- */
+async function shrink(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image(); img.src = url; await img.decode();
+    const k = Math.min(1, 1000 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.82);
+  } finally { URL.revokeObjectURL(url); }
+}
+
+/* ---- Exports ---- */
+const sorted = () => [...recipes].sort((a, b) => a.title.localeCompare(b.title));
+const today = () => { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-'); };
+function asText(r) {
+  return [r.title, r.makes && 'Makes ' + r.makes, '', 'INGREDIENTS', ...lines(r.ingredients), '', 'STEPS', ...lines(r.steps),
+    ...(r.notes ? ['', 'NOTES', r.notes] : []), ...(r.tags.length ? ['', 'Tags: ' + r.tags.join(', ')] : []), ...(r.source ? ['From: ' + r.source] : [])]
+    .filter(x => x !== false && x !== undefined).join('\r\n');
+}
+function asBook() {
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Kelly's Recipes</title>
+<style>body{font:17px/1.5 Georgia,serif;max-width:720px;margin:0 auto;padding:20px;color:#1f3047;background:#fff}h2{border-bottom:2px solid #b02a2a}img{max-width:100%;max-height:360px}.pre{white-space:pre-wrap}article{margin-top:48px}@media print{article{break-before:page}}</style></head><body>
+<h1>Kelly's Recipes</h1><p>Saved ${today()}</p><ul>${sorted().map(r => `<li><a href="#${r.id}">${esc(r.title)}</a></li>`).join('')}</ul>
+${sorted().map(r => `<article id="${r.id}"><h2>${esc(r.title)}</h2>${r.picture ? `<img src="${r.picture}" alt="">` : ''}${r.makes ? `<p>Makes ${esc(r.makes)}</p>` : ''}
+<h3>Ingredients</h3>${lines(r.ingredients).map(l => l.endsWith(':') ? `<p><strong>${esc(l)}</strong></p>` : `<div>${esc(l)}</div>`).join('')}
+<h3>Steps</h3>${stepsHtml(r)}${r.notes ? `<h3>Notes</h3><p class="pre">${esc(r.notes)}</p>` : ''}${r.tags.length ? `<p>Tags: ${esc(r.tags.join(', '))}</p>` : ''}${r.source ? `<p>From: ${esc(r.source)}</p>` : ''}</article>`).join('\n')}
+</body></html>`;
+}
+async function saveFile(name, text, type) {
+  const file = new File([text], name, { type });
+  // iPads and iPhones save files through the share sheet
+  const apple = /iPad|iPhone/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  if (apple && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file); a.download = name; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  say('Saved ' + name + ' to your downloads.');
+}
+
+/* ---- Small helpers ---- */
+function blank() { return { id: newId(), title: '', makes: '', ingredients: '', steps: '', tags: [], notes: '', source: '', picture: '' }; }
+const isSaved = id => recipes.some(r => r.id === id);
+function cleanTags(s) { return [...new Set(String(s).split(',').map(t => t.trim().toLowerCase()).filter(Boolean))]; }
+function newId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+// Makes sure every recipe has each piece the app expects
+function tidy(r) {
+  const b = blank();
+  for (const k of ['title', 'makes', 'ingredients', 'steps', 'notes', 'source']) b[k] = typeof r[k] === 'string' ? r[k] : '';
+  if (/^[a-z0-9]+$/.test(r.id)) b.id = r.id;
+  b.tags = Array.isArray(r.tags) ? cleanTags(r.tags.join(',')) : [];
+  if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(r.picture || '')) b.picture = r.picture;
+  if (r.updated_at) b.updated_at = r.updated_at;
+  return b;
+}
+function setScale(n) { const y = scrollY; by = Math.abs(n - 1) < 0.0001 ? 1 : n; deleteArmed = false; showRecipe(); scrollTo(0, y); }
+
+/* ---- What each button does ---- */
+const actions = {
+  list: showList, paste: showPaste, backup: showBackup,
+  async signin(b) {
+    b.disabled = true;
+    const { error } = await sb.auth.signInWithPassword({ email: $('s-email').value.trim(), password: $('s-pass').value }).catch(e => ({ error: e }));
+    b.disabled = false;
+    if (error) say("Couldn't sign in: " + error.message, true); else say('');
+  },
+  async signout(b) {
+    if (!b.dataset.armed) { b.dataset.armed = 1; b.textContent = 'Tap Again (Also Signs Out Shopping List)'; return; }
+    await sb.auth.signOut({ scope: 'local' });
+  },
+  new() { draft = blank(); showEdit(); },
+  dopaste() {
+    const r = sortText($('p-text').value);
+    if (!r.title) return say('Paste the recipe text first.');
+    draft = r; showEdit(true); keepDraft();
+    if (!r.ingredients || !r.steps) say("Some headings weren't found, so the leftover lines are in Notes. Move them where they belong.", true);
+  },
+  edit() { draft = drafts[current.id] || { ...current }; showEdit(); },
+  resume(b) { draft = drafts[b.dataset.v]; showEdit(); },
+  later() { keepDraft(); showList(); },
+  nopic() { draft.picture = ''; $('f-file').value = ''; showPicture(); keepDraft(); },
+  toss(b) {
+    if (!b.dataset.armed) { b.dataset.armed = 1; b.textContent = 'Tap Again To Confirm'; return; }
+    const id = draft.id; draft = null; dropDraft(id); showList();
+  },
+  tag(b) { const t = b.dataset.v; picked = picked.includes(t) ? picked.filter(x => x !== t) : [...picked, t]; showList(); },
+  open(b) { current = recipes.find(r => r.id === b.dataset.v); by = 1; deleteArmed = false; showRecipe(); },
+  less() { const n = makesNumber(current); if (n * by > 1.01) setScale((n * by - 1) / n); },
+  more() { const n = makesNumber(current); setScale((n * by + 1) / n); },
+  times(b) { setScale(+b.dataset.v); },
+  async save(b) {
+    const r = formValues();
+    if (!r.title) { say('Give the recipe a name first.'); $('f-title').focus(); return; }
+    b.disabled = true; b.textContent = 'Saving…'; keepDraft();
+    try {
+      await put([r]);
+      dropDraft(r.id);
+      if (draft?.id === r.id) { draft = null; current = recipes.find(x => x.id === r.id); by = 1; showRecipe(); }
+      say('Recipe saved.');
+    } catch (e) {
+      b.disabled = false; b.textContent = 'Save Recipe';
+      say("That didn't save, but it's kept on this device under Finish on your shelf. Reason: " + e.message, true);
+    }
+  },
+  async delete(b) {
+    if (!deleteArmed) { deleteArmed = true; b.textContent = 'Tap Again To Delete'; return; }
+    const id = current.id;
+    try {
+      await ask(sb.from('recipes').delete().eq('id', id));
+      recipes = recipes.filter(x => x.id !== id); keepLocal(); delete drafts[id]; storeDrafts(); showList(); say('Recipe deleted.');
+    } catch (e) { say("That didn't delete. Reason: " + e.message, true); }
+  },
+  async copyrecipe() {
+    const text = asText(formValues());
+    try { await navigator.clipboard.writeText(text); say('Recipe copied. Paste it somewhere safe.'); }
+    catch (e) {   // copying was blocked, so show it all in one box to copy by hand
+      if (!$('f-copy')) app.insertAdjacentHTML('beforeend', '<label for="f-copy">Copy This Text</label><textarea id="f-copy" readonly></textarea>');
+      $('f-copy').value = text; $('f-copy').focus(); $('f-copy').select(); say('Text selected. Use Copy on your device.');
+    }
+  },
+  savebook() { saveFile(`Kelly's Recipes ${today()}.html`, asBook(), 'text/html'); },
+  savetext() { saveFile(`Kelly's Recipes ${today()}.txt`, '\ufeff' + sorted().map(asText).join('\r\n\r\n' + '-'.repeat(50) + '\r\n\r\n'), 'text/plain'); },
+  savebackup() { saveFile(`Recipe Shelf Backup ${today()}.json`, JSON.stringify(sorted(), null, 2), 'application/json'); }
+};
+async function restore(input) {
+  let list;
+  try { list = JSON.parse(await input.files[0].text()); if (!Array.isArray(list)) throw 0; list = list.filter(r => r && r.title).map(tidy); }
+  catch (e) { return say("That isn't a Recipe Shelf backup file. Choose the one ending in .json."); }
+  say('Restoring…', true);
+  try { await put(list); showList(); say(`Restored ${list.length} ${list.length === 1 ? 'recipe' : 'recipes'}.`); }
+  catch (e) { say("The restore didn't finish. Reason: " + e.message, true); }
+}
+
+app.addEventListener('click', e => { const b = e.target.closest('[data-do]'); if (b) actions[b.dataset.do](b); });
+app.addEventListener('input', e => {
+  if (e.target.id === 'search') { search = e.target.value; showCards(); }
+  if (/^f-(?!file|copy)/.test(e.target.id)) { clearTimeout(draftTimer); draftTimer = setTimeout(keepDraft, 500); }
+});
+app.addEventListener('change', async e => {
+  if (e.target.id === 'b-file' && e.target.files[0]) restore(e.target);
+  if (e.target.id === 'f-file' && e.target.files[0]) {
+    const d = draft;
+    try { d.picture = await shrink(e.target.files[0]); if (draft === d && $('f-pic')) { showPicture(); keepDraft(); } }
+    catch (x) { say("That picture couldn't be opened. Try a JPG or PNG."); }
+  }
+});
+app.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 's-pass') app.querySelector('[data-do=signin]').click(); });
+window.addEventListener('popstate', () => { pushed = false; if (draftTimer) keepDraft(); if (screen !== 'signin') showList(); });
+// Keeps the last few letters if you switch apps, and checks for changes when you come back
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden) { if (draftTimer) keepDraft(); return; }
+  if (started) { await sync(); if (screen === 'list' && document.activeElement?.id !== 'search') showList(); }
+});
+
+/* ---- Start up ---- */
+async function start() {
+  if (started) return;
+  started = true;
+  try { recipes = await local('recipes') || []; drafts = await local('drafts') || {}; } catch (e) { say("This browser won't keep unfinished recipes. Private browsing may be on.", true); }
+  status = 'Checking for changes…'; showList();
+  await sync();
+  if (screen === 'list') showList();
+}
+sb.auth.onAuthStateChange((event, session) => setTimeout(async () => {
+  if (session) return start();
+  if (event === 'SIGNED_OUT') { started = false; recipes = []; await keepLocal(); return showSignIn(); }
+  // No internet can look like being signed out, so still show the kept recipes
+  if (!navigator.onLine && ((await local('recipes').catch(() => 0)) || []).length) return start();
+  if (!started) showSignIn();
+}, 0));
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body></html>
